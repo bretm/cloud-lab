@@ -15,16 +15,25 @@ uniform float filtering;
 uniform vec2 emitter;
 uniform vec3 shaft;
 out vec4 frag;
-vec3 denoise(vec2 uv,vec3 center){
-  // Range-weighted neighbours reduce the dither during single-sample motion.
-  vec3 sum=center;
+vec3 denoise(vec2 uv,vec4 center){
+  // Bilateral 3x3 filter to cancel single-sample Interleaved Gradient Noise along
+  // wispy cloud edges. Weighting both colour and transmittance (alpha) keeps
+  // sky-vs-cloud boundaries coherent while preserving solid silhouettes.
+  vec3 sum=center.rgb;
   float total=1.;
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
     if(x==0&&y==0)continue;
-    vec3 next=textureLod(imageTex,uv+vec2(x,y)/resolution,0.).rgb;
-    vec3 delta=next-center;
-    float w=1./(1.+dot(delta,delta)*17.);
-    sum+=w*next;
+    vec4 next=textureLod(imageTex,uv+vec2(x,y)/resolution,0.);
+    vec3 dColor=next.rgb-center.rgb;
+    // Transmittance swings faster than tone-mapped colour on thin rims; damp its
+    // contribution so opposing-phase dither samples still average together.
+    float dAlpha=(next.a-center.a)*.65;
+    // Approximate a 2D Gaussian footprint (1.0 center, 0.75 axial, 0.5 diagonal).
+    float spatial=(x!=0&&y!=0)?.5:.75;
+    // Range softness (5.5 vs original 17.0): gentle enough to blend opposing dither
+    // taps across wispy edges, steep enough to stop bleeding across opaque silhouettes.
+    float w=spatial/(1.+(dot(dColor,dColor)+dAlpha*dAlpha)*5.5);
+    sum+=w*next.rgb;
     total+=w;
   }
   return sum/total;
@@ -49,12 +58,13 @@ vec3 lightShafts(vec2 uv,float noise){
 }
 void main(){
   vec2 uv=gl_FragCoord.xy/resolution;
-  vec3 image=textureLod(imageTex,uv,0.).rgb;
+  vec4 sample0=textureLod(imageTex,uv,0.);
+  vec3 image=sample0.rgb;
   vec3 soft=textureLod(imageTex,uv,1.35).rgb;
   vec3 bloom=textureLod(imageTex,uv,3.).rgb*.64+textureLod(imageTex,uv,5.).rgb*.36;
   float grain=fract(52.982*fract(dot(gl_FragCoord.yx,vec2(.06711056,.00583715))))-.5;
   vec3 glow=max(bloom-.57,0.)*.21;
-  if(filtering>0.)image=mix(image,denoise(uv,image),filtering);
+  if(filtering>0.)image=mix(image,denoise(uv,sample0),filtering);
   vec3 beams=lightShafts(uv,grain+.5);
   frag=vec4(image+.33*(1.-filtering)*(image-soft)+(glow+beams)*(1.-image)+grain*.009,1.);
 }`;
