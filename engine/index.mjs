@@ -176,7 +176,7 @@ export async function createCloudRenderer(canvas){
   }
 
   let lobes,measureState,points;
-  let formKey='',fieldKey='',lightKey='',previous='',offset,sequence=0,size='';
+  let formKey='',fieldKey='',lightKey='',previous='',offset,sequence=0,inStill=false,size='';
   function draw(options={},camera,time=0,{quality=1,accumulate=true,history=.88}={}){
     const s=scene(options);
     const {cloud,seed,erosion,density,elevation,bearing,wind,scattering,rays,haze,exposure}=s;
@@ -253,13 +253,29 @@ export async function createCloudRenderer(canvas){
     const edge=Math.min(emitter[0],emitter[1],1-emitter[0],1-emitter[1]);
     const energy=!(s.pass&&s.reveal>=1)&&depth>0?Math.min(1,Math.max(0,edge*8))*rays*haze*lamp.halo:0;
     const shaft=lamp.direct.map(c=>Math.sqrt(c)*energy*1.54);
-    finishFrame({imageTex:4,resolution:[w,h],emitter,shaft,filtering:quality===0?.74:0});
+    // Fade single-sample edge denoising out over 6 accumulated frames as temporal
+    // history resolves the raymarch dither. Diagnostic views and multi-sample still()
+    // captures stay unfiltered so cutaways, contours, and stills retain full crispness.
+    const convergeFrames=6;
+    const remainingNoise=Math.max(0,1-sequence/convergeFrames);
+    // Per-tier peak filter blend on a 1-spp frame (coarser steps need stronger smoothing;
+    // quality 0 keeps a light 0.35 floor for its coarser marching step).
+    const filtering=s.pass||inStill?0
+      :quality===0?Math.max(.35,.9*remainingNoise)
+      :quality===1?.88*remainingNoise
+      :.55*remainingNoise;
+    finishFrame({imageTex:4,resolution:[w,h],emitter,shaft,filtering});
     triangle();
     sequence++;
     return canvas;
   }
   function still(options,camera,time=0,samples=8){
-    for(let i=0;i<samples;i++)draw(options,camera,time,{quality:2,accumulate:i!==0,history:1});
+    inStill=true;
+    try{
+      for(let i=0;i<samples;i++)draw(options,camera,time,{quality:2,accumulate:i!==0,history:1});
+    }finally{
+      inStill=false;
+    }
     return canvas;
   }
   let read;
